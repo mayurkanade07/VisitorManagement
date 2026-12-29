@@ -13,11 +13,13 @@ public class VisitorsController : ApiControllerBase
 {
     private readonly IVisitorService _visitors;
     private readonly IFeatureFlagService _flags;
+    private readonly IBlobStorageService _blobStorage;
 
-    public VisitorsController(IVisitorService visitors, IFeatureFlagService flags)
+    public VisitorsController(IVisitorService visitors, IFeatureFlagService flags, IBlobStorageService blobStorage)
     {
         _visitors = visitors;
         _flags = flags;
+        _blobStorage = blobStorage;
     }
 
     [HttpGet]
@@ -57,6 +59,37 @@ public class VisitorsController : ApiControllerBase
     public async Task<ActionResult<VisitorResponse>> Update(
         int id, [FromBody] UpdateVisitorRequest request, CancellationToken cancellationToken) =>
         Ok(await _visitors.UpdateAsync(id, request, CurrentUserId, cancellationToken));
+
+    [HttpPost("{id:int}/image")]
+    [Authorize(Roles = "Admin")]
+    [RequestSizeLimit(5 * 1024 * 1024)]
+    [ProducesResponseType(typeof(VisitorImageResponse), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ErrorResponse), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ErrorResponse), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<VisitorImageResponse>> UploadImage(
+        int id, IFormFile file, CancellationToken cancellationToken)
+    {
+        await _visitors.GetByIdAsync(id, cancellationToken);
+
+        var allowedTypes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["image/jpeg"] = ".jpg",
+            ["image/png"] = ".png",
+            ["image/webp"] = ".webp"
+        };
+
+        if (file is null || file.Length == 0 || file.Length > 5 * 1024 * 1024 ||
+            !allowedTypes.TryGetValue(file.ContentType, out var extension))
+        {
+            throw new ValidationException("file", "Only non-empty JPEG, PNG or WebP images up to 5 MB are accepted.");
+        }
+
+        await using var stream = file.OpenReadStream();
+        var upload = await _blobStorage.UploadVisitorImageAsync(
+            id, stream, file.ContentType, extension, cancellationToken);
+
+        return Created(upload.BlobUri, new VisitorImageResponse(upload.BlobName, upload.BlobUri.ToString(), upload.ContentType));
+    }
 
     /// <summary>Behaviour controlled by the VisitorCsvExport feature flag; returns 404 while the flag is off.</summary>
     [HttpGet("export")]
